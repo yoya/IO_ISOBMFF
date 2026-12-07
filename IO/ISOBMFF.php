@@ -994,6 +994,112 @@ class IO_ISOBMFF {
         }
         return array_values($boxList);
     }
+    // remove items of the file-level meta: infe, iloc entry, ipma entry,
+    // and the iref references from them. The item data (mdat, idat) is kept.
+    // Throws without changing anything when the result would be broken:
+    // an unknown item, the primary item, an item referenced by a remaining
+    // item, or an iref/grpl whose item IDs are not parsed.
+    function removeItemByID($itemIDs) {
+        $metaIdx = null;
+        foreach ($this->boxTree as $idx => $box) {
+            if ($box["type"] === "meta") {
+                if (! is_null($metaIdx)) {
+                    throw new Exception("removeItemByID: several meta boxes");
+                }
+                $metaIdx = $idx;
+            }
+        }
+        if (is_null($metaIdx) || (! isset($this->boxTree[$metaIdx]["boxList"]))) {
+            throw new Exception("removeItemByID: no meta box");
+        }
+        $meta = $this->boxTree[$metaIdx];
+        $existIDs = [];
+        foreach ($meta["boxList"] as $box) {
+            switch ($box["type"]) {
+            case "iinf":
+                foreach ($box["boxList"] as $infe) {
+                    if ($infe["type"] === "infe") {
+                        $existIDs []= $infe["itemID"];
+                    }
+                }
+                break;
+            case "grpl":
+                throw new Exception("removeItemByID: grpl is not supported");
+            }
+        }
+        foreach ($itemIDs as $itemID) {
+            if (! in_array($itemID, $existIDs, true)) {
+                throw new Exception("removeItemByID: no item itemID:$itemID");
+            }
+        }
+        // check, then change
+        foreach ($meta["boxList"] as $box) {
+            if (($box["type"] === "pitm") && in_array($box["itemID"], $itemIDs, true)) {
+                throw new Exception("removeItemByID: itemID:{$box["itemID"]} is the primary item");
+            }
+            if ($box["type"] !== "iref") {
+                continue;
+            }
+            foreach ($box["boxList"] as $ref) {
+                if (! isset($ref["fromItemID"])) {
+                    throw new Exception("removeItemByID: iref {$ref["type"]} is not supported");
+                }
+                if (in_array($ref["fromItemID"], $itemIDs, true)) {
+                    continue; // removed together
+                }
+                foreach ($ref["itemArray"] as $item) {
+                    if (in_array($item["itemID"], $itemIDs, true)) {
+                        throw new Exception("removeItemByID: itemID:{$item["itemID"]} is referenced by {$ref["type"]} from itemID:{$ref["fromItemID"]}");
+                    }
+                }
+            }
+        }
+        foreach ($meta["boxList"] as &$box) {
+            switch ($box["type"]) {
+            case "iinf":
+            case "iref":
+                $boxList = [];
+                foreach ($box["boxList"] as $child) {
+                    if ($box["type"] === "iinf") {
+                        $id = ($child["type"] === "infe") ? $child["itemID"] : null;
+                    } else {
+                        $id = $child["fromItemID"];
+                    }
+                    if (! in_array($id, $itemIDs, true)) {
+                        $boxList []= $child;
+                    }
+                }
+                $box["boxList"] = $boxList;
+                break;
+            case "iloc":
+                $itemArray = [];
+                foreach ($box["itemArray"] as $item) {
+                    if (! in_array($item["itemID"], $itemIDs, true)) {
+                        $itemArray []= $item;
+                    }
+                }
+                $box["itemArray"] = $itemArray;
+                break;
+            case "iprp":
+                foreach ($box["boxList"] as &$child) {
+                    if ($child["type"] !== "ipma") {
+                        continue;
+                    }
+                    $entryArray = [];
+                    foreach ($child["entryArray"] as $entry) {
+                        if (! in_array($entry["itemID"], $itemIDs, true)) {
+                            $entryArray []= $entry;
+                        }
+                    }
+                    $child["entryArray"] = $entryArray;
+                }
+                unset($child);
+                break;
+            }
+        }
+        unset($box);
+        $this->boxTree[$metaIdx] = $meta;
+    }
     function appendICCProfile($iccpData) {
         $context = [];
         $this->boxTree = $this->appendICCProfile_r($this->boxTree, $iccpData, $context);

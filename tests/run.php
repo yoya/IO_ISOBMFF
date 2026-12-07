@@ -817,6 +817,52 @@ list($tree, $warnings) = outputOf(function() use ($isobmff) {
 });
 check('items add icc tree', [[], true], [$warnings, strpos($tree, "[9]: colr subtype:prof prof:Tiny Test\n") !== false]);
 check('items add icc rebuild', bin2hex($out), bin2hex(rebuild($out)));
+// removeItemByID: infe, iloc, ipma and the iref from the item go, the item data stays
+$itemsState = function($isobmff) {
+    $iref = firstBox($isobmff, 'iref');
+    return [array_column(firstBox($isobmff, 'iinf')['boxList'], 'itemID'),
+            array_column(firstBox($isobmff, 'iloc')['itemArray'], 'itemID'),
+            array_keys(ipmaEntries(firstBox($isobmff, 'ipma'))),
+            array_map(null, boxTypes($iref['boxList']), array_column($iref['boxList'], 'fromItemID'))];
+};
+$isobmff = parseISOBMFF($data);
+$isobmff->removeItemByID([2]);
+$out = $isobmff->build();
+check('items remove item 2', [[1, 3, 4], [1, 3, 4], [1], [['cdsc', 3], ['cdsc', 4]]], $itemsState(parseISOBMFF($out)));
+$expect = itemData($data);
+unset($expect[2]);
+check('items remove item 2 data', $expect, itemData($out));
+check('items remove item 2 rebuild', bin2hex($out), bin2hex(rebuild($out)));
+$isobmff = parseISOBMFF($data);
+$isobmff->removeItemByID([3, 4]);
+check('items remove items 3 4', [[1, 2], [1, 2], [1, 2], [['thmb', 2]]], $itemsState(parseISOBMFF($isobmff->build())));
+// refused, and nothing is changed
+foreach ([[[1], 'Exception: removeItemByID: itemID:1 is the primary item'],
+          [[2, 9], 'Exception: removeItemByID: no item itemID:9']] as list($ids, $message)) {
+    $isobmff = parseISOBMFF($data);
+    check('items remove item '.implode(',', $ids), $message, exceptionOf(function() use ($isobmff, $ids) {
+        $isobmff->removeItemByID($ids);
+    }));
+    check('items remove item '.implode(',', $ids).' unchanged', bin2hex($data), bin2hex($isobmff->build()));
+}
+// a reference type whose item IDs are not parsed
+$isobmff = parseISOBMFF(str_replace('cdsc', 'xxxx', $data));
+check('items remove item unknown iref', 'Exception: removeItemByID: iref xxxx is not supported',
+      exceptionOf(function() use ($isobmff) {
+          $isobmff->removeItemByID([2]);
+      }));
+// an item referenced by a remaining item (grid tile), and the alpha item
+$grid = file_get_contents("$dataDir/idat_grid.heic");
+$isobmff = parseISOBMFF($grid);
+check('grid remove tile', 'Exception: removeItemByID: itemID:3 is referenced by dimg from itemID:1',
+      exceptionOf(function() use ($isobmff) {
+          $isobmff->removeItemByID([3]);
+      }));
+check('grid remove tile unchanged', bin2hex($grid), bin2hex($isobmff->build()));
+$isobmff->removeItemByID([6]);
+$out = parseISOBMFF($isobmff->build());
+check('grid remove alpha', [[1, 2, 3, 4, 5], ['dimg']],
+      [array_column(firstBox($out, 'iinf')['boxList'], 'itemID'), boxTypes(firstBox($out, 'iref')['boxList'])]);
 
 /*
  * idat_grid.heic: iloc version 1, idat, grid, dimg, auxl, auxC, ipma flags 1
