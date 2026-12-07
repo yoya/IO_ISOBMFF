@@ -127,15 +127,16 @@ file_put_contents('output.avif', $isobmff->build());
 | `getBoxesByTypes($types)` | 指定した種類の box を木全体から集める |
 | `getItemBoxesByItemID($id)` / `getPropBoxesByItemID($id)` / `getPropBoxesByPropIndex($index)` | item に関わる box (infe, pitm, iref の子) / item に結びついた property / ipco の n 番目 (1 から) の property |
 | `removeBoxByType($types)` | 指定した種類の box を木から消す (ipco の property を消すと、ipma の結びつきも消して番号を詰める) |
+| `removeItemByID($itemIDs)` | 指定した item を消す (infe, iloc, ipma の項目と、その item から出る iref の参照。消すと壊れる場合は何も変えずに例外) |
 | `appendICCProfile($iccData)` | ipco に `colr` (prof) を足し、ipma の全 item に結びつける |
 | `IO_Bit`, `IO_ICC` (別パッケージ) | ビット単位の読み書き / colr の ICC プロファイルの表示 |
 
 - box は連想配列で、`type`, `_offset`, `_length` と解釈した値を持つ。子を持つ box (moov, trak, mdia, meta, dinf, iprp, ipco, iinf, iref, dref) は `boxList` に子を持つ。
 - 中身を解釈する box: ftyp, hdlr, mvhd, tkhd, pitm, iloc, iinf, infe, iref (thmb, cdsc, dimg, auxl), ipma, ispe, pasp, hvcC, av1C, colr, pixi, clap, irot, auxC, dref, url 。
 - build は解釈した値から box を作り直す。作り直さない種類 (mvhd, tkhd, auxC, 未知の box) は元のバイト列をそのまま書く。
-- iloc と mdat の対応: parse 時、iloc の item のオフセット (base_offset が 0 より大きければそれ、でなければ各 extent の extent_offset) が指す mdat に `_mdatId` を付け、
-  item (base_offset か最初の extent) と各 extent に mdat 先頭からの相対位置 (`_offsetRelative`) を覚える。
-  build 時、mdat の新しい位置から iloc のオフセットの欄を書き直す。idat の中の item (construction_method 1) と外部参照の item は書き直さない。
+- iloc と mdat の対応: parse 時、iloc の item のオフセット (base_offset が 0 より大きければそれ、でなければ最初の extent の extent_offset) と、各 extent のファイル上の位置 (base_offset + extent_offset) が指す mdat に `_mdatId` を付け、
+  item と各 extent に mdat 先頭からの相対位置 (`_offsetRelative`) を覚える。
+  build 時、mdat の新しい位置から iloc のオフセットの欄を書き直す。base_offset を使う item の extent_offset は、新しい base_offset からの差にする (欄に収まらなければ例外)。idat の中の item (construction_method 1) と外部参照の item は書き直さない。
 - サイズ 0 (ファイルの終わりまで) の box も読める (親の box の中なら親の終わりまで)。build は、それが最上位の最後の box のままならサイズ 0 で書き、そうでなければサイズを書く。
 - box の version による欄の幅の違い (iloc v2, iinf v1, infe v3, iref v1, ipma v1, pitm v1 の 32bit の ID や個数) に対応している。
 
@@ -152,10 +153,10 @@ file_put_contents('output.avif', $isobmff->build());
 
 # 既知の制限
 
-- base_offset を使う item の extent が複数の mdat にまたがると、build で正しく移せない (書き直すのは base_offset だけ)。
-- `removeBoxByType()` が直すのは ipma の property の番号だけ。例えば infe を消しても iloc や iref の item はそのまま残る。ipco そのものを消しても ipma は残る。
+- `removeBoxByType()` が直すのは ipma の property の番号だけ。例えば infe を消しても iloc や iref の item はそのまま残る (item ごと消すには `removeItemByID()` を使う)。ipco そのものを消しても ipma は残る。
+- `removeItemByID()` は item のデータ (mdat, idat の中身) を残すので、ファイルは小さくならない。扱うのは最上位の meta だけで、grpl があるときや、解釈しない種類の iref の参照があるときは例外になる。
 - `appendICCProfile()` は、すでに colr (prof) がある item にも、もう 1 つ足す。ipma の flags の bit 0 が 0 だと property 番号は 7 ビットで書かれるので、128 番目以降の property を指せない。
-- `getItemBoxesByItemID()`, `getPropBoxesByItemID()`, `getPropBoxesByPropIndex()` の表と、`propTree` / `itemTree` は最初に作ったまま。`removeBoxByType()` や `appendICCProfile()` のあとは古い内容を返すので、書き出したものを parse し直して使う。
+- `getItemBoxesByItemID()`, `getPropBoxesByItemID()`, `getPropBoxesByPropIndex()` の表と、`propTree` / `itemTree` は最初に作ったまま。`removeBoxByType()`, `removeItemByID()`, `appendICCProfile()` のあとは古い内容を返すので、書き出したものを parse し直して使う。
 - ipco と ipma がそれぞれ 1 つでないと、`getPropBoxesByItemID()` などは例外になる。
 - hdlr の名前が NUL で終わっていないファイルは、`restrict` に関係なく読めない。
 - build で作り直さない box (mvhd, tkhd, auxC, 知らない box) は、値を書き換えても反映されない。`_offset` の無いこの種類の box を足すと、元のデータの一部が中身として書かれてしまう。

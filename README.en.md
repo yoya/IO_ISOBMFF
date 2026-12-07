@@ -125,15 +125,16 @@ file_put_contents('output.avif', $isobmff->build());
 | `getBoxesByTypes($types)` | Collect boxes of the given types from the whole tree |
 | `getItemBoxesByItemID($id)` / `getPropBoxesByItemID($id)` / `getPropBoxesByPropIndex($index)` | Boxes about an item (infe, pitm, iref children) / properties associated with an item / the n-th (from 1) property in ipco |
 | `removeBoxByType($types)` | Remove boxes of the given types from the tree (removing an ipco property also removes its ipma associations and renumbers the indices) |
+| `removeItemByID($itemIDs)` | Remove the given items (their infe, iloc and ipma entries, and the iref references from them; throws without changing anything when the result would be broken) |
 | `appendICCProfile($iccData)` | Add a `colr` (prof) to ipco and associate it with every item in ipma |
 | `IO_Bit`, `IO_ICC` (separate packages) | Bit-level reading and writing / printing the ICC profile in colr |
 
 - A box is an associative array with `type`, `_offset`, `_length` and the parsed values. Boxes with children (moov, trak, mdia, meta, dinf, iprp, ipco, iinf, iref, dref) hold them in `boxList`.
 - Boxes whose content is parsed: ftyp, hdlr, mvhd, tkhd, pitm, iloc, iinf, infe, iref (thmb, cdsc, dimg, auxl), ipma, ispe, pasp, hvcC, av1C, colr, pixi, clap, irot, auxC, dref, url .
 - build rebuilds boxes from the parsed values. Types it does not rebuild (mvhd, tkhd, auxC, unknown boxes) are written as the original bytes.
-- iloc to mdat link: at parse, the mdat that an iloc item offset (base_offset if it is greater than 0, otherwise the extent_offset of each extent) points into gets an `_mdatId`,
-  and the item (base_offset or the first extent) and each extent remember their position relative to the mdat start (`_offsetRelative`).
-  At build, the iloc offset fields are rewritten from the new mdat position. Items in idat (construction_method 1) and externally referenced items are not rewritten.
+- iloc to mdat link: at parse, the mdat that an iloc item offset (base_offset if it is greater than 0, otherwise the extent_offset of the first extent) or the file position of each extent (base_offset + extent_offset) points into gets an `_mdatId`,
+  and the item and each extent remember their position relative to the mdat start (`_offsetRelative`).
+  At build, the iloc offset fields are rewritten from the new mdat position. For items that use base_offset, extent_offset becomes the distance from the new base_offset (an exception is thrown if it does not fit the field). Items in idat (construction_method 1) and externally referenced items are not rewritten.
 - Boxes with size 0 (to the end of the file) are read (to the end of the parent inside another box). build writes size 0 again if the box is still the last top-level box, otherwise it writes the size.
 - Field widths that depend on the box version are handled (32-bit IDs and counts of iloc v2, iinf v1, infe v3, iref v1, ipma v1, pitm v1).
 
@@ -150,10 +151,10 @@ file_put_contents('output.avif', $isobmff->build());
 
 # Known limitations
 
-- Items that use base_offset and whose extents span several mdats are not moved correctly by build (only base_offset is rewritten).
-- `removeBoxByType()` fixes only the ipma property indices. For example, removing an infe leaves the item in iloc and iref. Removing ipco itself leaves ipma.
+- `removeBoxByType()` fixes only the ipma property indices. For example, removing an infe leaves the item in iloc and iref (use `removeItemByID()` to remove a whole item). Removing ipco itself leaves ipma.
+- `removeItemByID()` keeps the item data (in mdat or idat), so the file does not get smaller. It handles only the top-level meta, and throws when there is a grpl or an iref reference of a type that is not parsed.
 - `appendICCProfile()` adds another colr (prof) even to items that already have one. When bit 0 of the ipma flags is 0, property indices are written in 7 bits, so the 128th and later properties cannot be referenced.
-- The tables of `getItemBoxesByItemID()`, `getPropBoxesByItemID()`, `getPropBoxesByPropIndex()` and `propTree` / `itemTree` are kept as first built. After `removeBoxByType()` or `appendICCProfile()` they return stale contents, so parse the written output again.
+- The tables of `getItemBoxesByItemID()`, `getPropBoxesByItemID()`, `getPropBoxesByPropIndex()` and `propTree` / `itemTree` are kept as first built. After `removeBoxByType()`, `removeItemByID()` or `appendICCProfile()` they return stale contents, so parse the written output again.
 - Unless there is exactly one ipco and one ipma, `getPropBoxesByItemID()` and the like throw an exception.
 - Files whose hdlr name is not NUL-terminated cannot be read, with or without `restrict`.
 - Changed values of boxes that build does not rebuild (mvhd, tkhd, auxC, unknown boxes) are not written. Adding such a box without `_offset` writes part of the original data as its content.
