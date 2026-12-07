@@ -101,9 +101,10 @@ class IO_ISOBMFF {
         $this->_isobmffData = $isobmffData;
         $this->boxTree = $this->parseBoxList($bit, strlen($isobmffData), null, $opts);
         // offset linking iloc=baseOffset <=> mdat
-        // base_offset when > 0, otherwise each extent_offset is linked.
-        // item["_mdatId"] links base_offset (or the first extent_offset),
-        // extent["_mdatId"] links each extent_offset.
+        // item["_mdatId"] links base_offset when > 0, otherwise the first
+        // extent_offset. extent["_mdatId"] links each extent by its file
+        // offset (base_offset + extent_offset), "_offsetRelative" is the
+        // file offset relative to the start of the linked mdat.
         $this->applyFunctionToBoxTree2($this->boxTree, function(&$iloc, &$mdat) {
             if (($iloc["type"] !== "iloc") || ($mdat["type"] !== "mdat")) {
                 return ;
@@ -115,24 +116,25 @@ class IO_ISOBMFF {
                 if (isset($item["baseOffset"]) &&
                     empty($item["constructionMethod"]) &&
                     empty($item["dataReferenceIndex"])) {
-                    if ($item["baseOffset"] > 0) {
-                        $offset = $item["baseOffset"];
+                    $baseOffset = $item["baseOffset"];
+                    if ($baseOffset > 0) {
+                        $offset = $baseOffset;
                     } else if (isset($item["extentArray"][0])) {
                         $offset = $item["extentArray"][0]["extentOffset"];
-                        foreach ($item["extentArray"] as &$extent) {
-                            $extentOffset = $extent["extentOffset"];
-                            if (($mdatStart <= $extentOffset) && ($extentOffset < $mdatNext)) {
-                                if (! isset($mdat["_mdatId"])) {
-                                    $mdat["_mdatId"] = mt_rand();
-                                }
-                                $extent["_mdatId"] = $mdat["_mdatId"];
-                                $extent["_offsetRelative"] = $extentOffset - $mdatStart;
-                            }
-                        }
-                        unset($extent);
                     } else {
                         continue;
                     }
+                    foreach ($item["extentArray"] as &$extent) {
+                        $extentOffset = $baseOffset + $extent["extentOffset"];
+                        if (($mdatStart <= $extentOffset) && ($extentOffset < $mdatNext)) {
+                            if (! isset($mdat["_mdatId"])) {
+                                $mdat["_mdatId"] = mt_rand();
+                            }
+                            $extent["_mdatId"] = $mdat["_mdatId"];
+                            $extent["_offsetRelative"] = $extentOffset - $mdatStart;
+                        }
+                    }
+                    unset($extent);
                     if (($mdatStart <= $offset) && ($offset < $mdatNext)) {
                         if (! isset($mdat["_mdatId"])) {
                             $mdat["_mdatId"] = mt_rand();
@@ -1031,6 +1033,12 @@ class IO_ISOBMFF {
         $bit = new IO_Bit();
         $this->buildBoxList($bit, $this->boxTree, null, $opts);
         //
+        $mdatOffsetTable = []; // _mdatId => _offset (the first one wins)
+        foreach ($this->mdatOffsetList as $mdatOffset) {
+            if (! isset($mdatOffsetTable[$mdatOffset["_mdatId"]])) {
+                $mdatOffsetTable[$mdatOffset["_mdatId"]] = $mdatOffset["_offset"];
+            }
+        }
         foreach ($this->ilocOffsetFieldList as $ilocBOField) {
             $_mdatId = $ilocBOField["_mdatId"];
             foreach ($this->mdatOffsetList as $mdatOffset) {
@@ -1039,6 +1047,18 @@ class IO_ISOBMFF {
                     $fieldOffset = $ilocBOField["fieldOffset"];
                     $baseOffsetSize = $ilocBOField["baseOffsetSize"];
                     $newOffset = $mdatOffset["_offset"] + $_offsetRelative;
+                    if (isset($ilocBOField["_baseMdatId"])) {
+                        // extent_offset relative to the moved base_offset
+                        $baseMdatId = $ilocBOField["_baseMdatId"];
+                        if (! isset($mdatOffsetTable[$baseMdatId])) {
+                            break; // base_offset is not moved, nor this
+                        }
+                        $newOffset -= $mdatOffsetTable[$baseMdatId] + $ilocBOField["_baseOffsetRelative"];
+                        if (($newOffset < 0) ||
+                            (($baseOffsetSize < 8) && ($newOffset >= (1 << (8 * $baseOffsetSize))))) {
+                            throw new Exception("build: extent_offset:$newOffset out of range (offsetSize:$baseOffsetSize)");
+                        }
+                    }
                     // XXXn
                     switch ($baseOffsetSize) {
                     case 1:
@@ -1251,6 +1271,17 @@ class IO_ISOBMFF {
                                         "baseOffsetSize" => $offsetSize
                                     ];
                                 }
+                            } else if (($offsetSize > 0) && isset($extent["_mdatId"]) &&
+                                       isset($item["_mdatId"])) {
+                                // the extent may be in another mdat than base_offset
+                                $this->ilocOffsetFieldList []= [
+                                    "_mdatId" => $extent["_mdatId"],
+                                    "_offsetRelative" => $extent["_offsetRelative"],
+                                    "_baseMdatId" => $item["_mdatId"],
+                                    "_baseOffsetRelative" => $item["_offsetRelative"],
+                                    "fieldOffset" => $fieldOffset,
+                                    "baseOffsetSize" => $offsetSize
+                                ];
                             }
                             $firstExtent = false;
                         }

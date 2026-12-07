@@ -425,6 +425,25 @@ $s1 = strlen($ftyp) + strlen($meta) + 8;
 $s2 = $s1 + 2 + 8;
 $data = $ftyp.fullbox('meta', 0, 0, $iloc($s1, $s2)).box('mdat', 'AB').box('mdat', 'CD');
 check('multi-extent two mdats relocated', 'ABCD', itemBytes(moveMdatAndBuild($data), 1));
+// base_offset in the first mdat, an extent in the second mdat
+$iloc = function($s1, $s2) {
+    return ilocBox(0, 4, 4, 4, [[1, $s1, [[0, 2], [$s2 - $s1, 2]]]]);
+};
+$meta = fullbox('meta', 0, 0, $iloc(0, 0));
+$s1 = strlen($ftyp) + strlen($meta) + 8;
+$s2 = $s1 + 2 + 8;
+$data =$ftyp.fullbox('meta', 0, 0, $iloc($s1, $s2)).box('mdat', 'AB').box('mdat', 'CD');
+check('base_offset two mdats', 'ABCD', itemBytes($data, 1));
+check('base_offset two mdats rebuild', bin2hex($data), bin2hex(rebuild($data)));
+check('base_offset two mdats relocated', 'ABCD', itemBytes(moveMdatAndBuild($data), 1));
+// the extent's mdat moved before the base_offset: extent_offset would be negative
+check('base_offset two mdats swapped', 'Exception: build: extent_offset:-10 out of range (offsetSize:4)',
+      exceptionOf(function() use ($data) {
+          $isobmff = parseISOBMFF($data);
+          $n = count($isobmff->boxTree);
+          list($isobmff->boxTree[$n - 2], $isobmff->boxTree[$n - 1]) = [$isobmff->boxTree[$n - 1], $isobmff->boxTree[$n - 2]];
+          $isobmff->build();
+      }));
 
 /*
  * box size 0 (extends to the end of the file)
