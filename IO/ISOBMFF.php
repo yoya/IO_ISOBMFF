@@ -94,12 +94,19 @@ class IO_ISOBMFF {
     // for build
     var $ilocOffsetFieldList = [];
     var $mdatOffsetList = [];
+    function invalidateBoxCaches() {
+        $this->cacheItemBoxesByItemIDTable = null;
+        $this->cachePropBoxByPropIndexTable = null;
+        $this->propTree = null;
+        $this->itemTree = null;
+    }
     function parse($isobmffData, $opts = array()) {
         $opts["indent"] = 0;
         $bit = new IO_Bit();
         $bit->input($isobmffData);
-        $this->_isobmffData = $isobmffData;
         $this->boxTree = $this->parseBoxList($bit, strlen($isobmffData), null, $opts);
+        $this->_isobmffData = $isobmffData;
+        $this->invalidateBoxCaches();
         // offset linking iloc=baseOffset <=> mdat
         // item["_mdatId"] links base_offset when > 0, otherwise the first
         // extent_offset. extent["_mdatId"] links each extent by its file
@@ -479,9 +486,13 @@ class IO_ISOBMFF {
                     $extentArray = [];
                     for ($j = 0 ; $j < $extentCount ; $j++) {
                         $extent = [];
+                        // extent_index precedes extent_offset on the wire.
+                        if ($box["version"] >= 1) {
+                            $extentIndex = $bit->getUIBits(8 * $indexSize);
+                        }
                         $extent["extentOffset"] = $bit->getUIBits(8 * $offsetSize);
                         if ($box["version"] >= 1) {
-                            $extent["extentIndex"] = $bit->getUIBits(8 * $indexSize);
+                            $extent["extentIndex"] = $extentIndex;
                         }
                         $extent["extentLength"] = $bit->getUIBits(8 * $lengthSize);
                         $extentArray [] = $extent;
@@ -943,7 +954,7 @@ class IO_ISOBMFF {
     }
     function removeBoxByType($removeTypeList) {
         $this->boxTree = $this->removeBoxByType_r($this->boxTree, $removeTypeList);
-        // update baseOffset in iloc Box
+        $this->invalidateBoxCaches();
     }
     function removeBoxByType_r($boxList, $removeTypeList) {
         foreach ($boxList as $idx => $box) {
@@ -1099,10 +1110,12 @@ class IO_ISOBMFF {
         }
         unset($box);
         $this->boxTree[$metaIdx] = $meta;
+        $this->invalidateBoxCaches();
     }
     function appendICCProfile($iccpData) {
         $context = [];
         $this->boxTree = $this->appendICCProfile_r($this->boxTree, $iccpData, $context);
+        $this->invalidateBoxCaches();
     }
     function appendICCProfile_r($boxList, $iccpData, &$context) {
         foreach ($boxList as $idx => &$box) {
@@ -1115,8 +1128,21 @@ class IO_ISOBMFF {
                 $context["ipco"] = $box;
                 break;
             case "ipma":
+                if (! isset($context["ipco"])) {
+                    throw new Exception("appendICCProfile: missing ipco before ipma");
+                }
                 $colrIndex = count($context["ipco"]["boxList"]); // 1 origin
+                if ($colrIndex > 0x7fff) {
+                    throw new Exception("appendICCProfile: property index exceeds 15 bits");
+                }
+                if ($colrIndex > 0x7f) {
+                    $box["flags"] |= 1;
+                }
                 foreach ($box["entryArray"] as &$entry) {
+                    if (count($entry["associationArray"]) >= 255) {
+                        throw new Exception("appendICCProfile: association count exceeds 255");
+                    }
+                    $entry["associationCount"] = count($entry["associationArray"]) + 1;
                     $entry["associationArray"][] = [
                         "essential" => 1, "propertyIndex" => $colrIndex
                     ];
@@ -1355,11 +1381,12 @@ class IO_ISOBMFF {
                         $bit->putUI16BE($extentCount);
                         $firstExtent = true;
                         foreach ($item["extentArray"] as $extent) {
-                            list($fieldOffset, $dummy) = $bit->getOffset();
-                            $bit->putUIBits($extent["extentOffset"], 8 * $offsetSize);
                             if ($box["version"] >= 1) {
                                 $bit->putUIBits($extent["extentIndex"], 8 * $indexSize);
                             }
+                            // Relocation patches the offset, never the preceding index.
+                            list($fieldOffset, $dummy) = $bit->getOffset();
+                            $bit->putUIBits($extent["extentOffset"], 8 * $offsetSize);
                             $bit->putUIBits($extent["extentLength"] , 8 * $lengthSize);
                             if (! $useBaseOffset) { // use extent field
                                 // extent link, or the item link for the first extent
@@ -1571,8 +1598,15 @@ class IO_ISOBMFF {
                     } else {
                         $bit->putUI32BE($entry["itemID"]);
                     }
+                    if (count($entry["associationArray"]) > 255) {
+                        throw new Exception("build: ipma association count exceeds 255");
+                    }
                     $bit->putUI8(count($entry["associationArray"]));
                     foreach ($entry["associationArray"] as $association) {
+                        $maxIndex = ($box["flags"] & 1) ? 0x7fff : 0x7f;
+                        if (($association["propertyIndex"] < 0) || ($association["propertyIndex"] > $maxIndex)) {
+                            throw new Exception("build: ipma property index out of range");
+                        }
                         $bit->putUIBit($association["essential"]);
                         if ($box["flags"] & 1) {
                             $bit->putUIBits($association["propertyIndex"], 15);
@@ -1588,11 +1622,11 @@ class IO_ISOBMFF {
                         "_mdatId" => $box["_mdatId"],
                         "_offset" => $boxOffset,
                     ];
-                } else {
-                    fwrite(STDERR, "ERROR mdat no _mdatId".PHP_EOL);
-                }
+                } // Unreferenced mdat boxes (e.g. movies without iloc) need no relocation.
                 if (isset($box["data"])) {
                     $data = $box["data"];
+                } else if (is_null($origOffset) || is_null($origLength)) {
+                    throw new Exception("build: missing source or data for box mdat");
                 } else {
                     $data = substr($this->_isobmffData,
                                    $origDataOffset, $origDataLength);
@@ -1600,7 +1634,13 @@ class IO_ISOBMFF {
                 $bit->putData($data);
                 break;
             default:
-                $data = substr($this->_isobmffData, $origDataOffset, $origDataLength);
+                if (isset($box["data"]) && is_string($box["data"])) {
+                    $data = $box["data"];
+                } else if (is_null($origOffset) || is_null($origLength)) {
+                    throw new Exception("build: missing source or data for box $type");
+                } else {
+                    $data = substr($this->_isobmffData, $origDataOffset, $origDataLength);
+                }
                 $bit->putData($data);
                 break;
             }
@@ -1733,6 +1773,10 @@ class IO_ISOBMFF {
     function analyzeProps($boxList) {
         $ipcoBox = $this->getBoxesByTypes(["ipco"]);
         $propTree = [];
+        if (! isset($ipcoBox[0])) {
+            $this->propTree = [];
+            return;
+        }
         foreach ($ipcoBox[0]["boxList"] as $i => $box) {
             $type = $box["type"];
             $index = $i + 1; // 1 origin
@@ -1880,6 +1924,32 @@ class IO_ISOBMFF {
         $this->analyzeProps($this->boxTree);
         $this->analyzeItems($this->boxTree);
     }
+    // ImageGrid is 8 or 12 bytes and can span non-contiguous extents.
+    private function gridHeader($itemID, $idat, $header) {
+        foreach ($this->getBoxesByTypes(["iloc"]) as $iloc) {
+            foreach ($iloc["itemArray"] as $item) {
+                if (($item["itemID"] != $itemID) || empty($item["constructionMethod"]) ||
+                    ($item["constructionMethod"] != 1) || $item["dataReferenceIndex"]) {
+                    continue;
+                }
+                $data = "";
+                foreach ($item["extentArray"] as $extent) {
+                    $start = $item["baseOffset"] + $extent["extentOffset"];
+                    $length = $extent["extentLength"];
+                    if (($start < 0) || ($length < 0) || ($start + $length > $idat["_length"] - $header)) {
+                        throw new Exception("tree: grid outside idat");
+                    }
+                    $data .= substr($this->_isobmffData, $idat["_offset"] + $header + $start,
+                                    min(12 - strlen($data), $length));
+                    if (strlen($data) == 12) {
+                        break;
+                    }
+                }
+                return $data;
+            }
+        }
+        throw new Exception("tree: grid not found in idat");
+    }
     function tree($opts = array()) {
         if (is_null($this->propTree) || is_null($this->itemTree)) {
             $this->analyze();
@@ -1980,14 +2050,15 @@ class IO_ISOBMFF {
                 } else if ($method == 1) {
                     $idatBoxes = $this->getBoxesByTypes(["idat"]);
                     if (count($idatBoxes) != 1) {
-                        echo "(count(idatBoxes) != 1)";
+                        echo "(count(idatBoxes) != 1)".PHP_EOL;
+                        continue;
                     }
                     $idat = $idatBoxes[0];
-                    $offset = $idat["_offset"];
-                    $length = $idat["_length"];
-                    if ($item["infe"]["type"] === "grid") {
-                        $idatData = substr($this->_isobmffData,
-                                           $offset + 8, $length - 8);
+                    $header = empty($idat["_largesize"]) ? 8 : 16;
+                    $offset = $idat["_offset"] + $header + $iloc["offset"];
+                    $length = $iloc["length"];
+                    if (isset($item["infe"]["type"]) && ($item["infe"]["type"] === "grid")) {
+                        $idatData = $this->gridHeader($itemID, $idat, $header);
                         $idatBit = new IO_Bit();
                         $idatBit->input($idatData);
                         $v = $idatBit->getUI8();
@@ -2000,9 +2071,6 @@ class IO_ISOBMFF {
                                $idatBit->getUIBits($fieldLength),
                                $idatBit->getUIBits($fieldLength));
                     } else {
-                        // item offset is relative to the idat payload
-                        $offset = $idat["_offset"] + 8 + $iloc["offset"];
-                        $length = $iloc["length"];
                         printf("    (idat:0x%x,0x%x) ", $offset,$length);
                         $this->idatHexDump($offset, $length, 0x10);
                     }
@@ -2019,6 +2087,10 @@ class IO_ISOBMFF {
                     echo "[".$i;
                     echo $index["essential"]?"":"?";
                     echo "]";
+                    if (! isset($this->propTree[$i])) {
+                        echo ($i == 0) ? "none " : "missing ";
+                        continue;
+                    }
                     $prop = $this->propTree[$i];
                     $types = array_keys($prop);
                     assert (count($types) === 1);

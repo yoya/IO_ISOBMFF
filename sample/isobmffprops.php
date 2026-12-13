@@ -41,7 +41,14 @@ try {
     exit (1);
 }
 
-$propBoxes = $isobmff->getPropBoxesByPropIndex($propIndex);
+$propBoxes = $isobmff->getPropBoxesByPropIndex();
+if (! is_null($propIndex)) {
+    if (($propIndex < 1) || ! isset($propBoxes[$propIndex])) {
+        fprintf(STDERR, "No property at index %d\n", $propIndex);
+        exit(1);
+    }
+    $propBoxes = [$propIndex => $propBoxes[$propIndex]];
+}
 
 foreach ($propBoxes as $index => $box) {
     if ($index == 0) {

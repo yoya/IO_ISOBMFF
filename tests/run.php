@@ -1143,5 +1143,66 @@ foreach (['isobmffdump.php', 'isobmfftree.php', 'isobmffitems.php', 'isobmffprop
     check("$script truncated.heic", [1, [], 0], [$code, $errors, strpos($out, 'ERROR: ')]);
 }
 
+list($code, $out, $errors) = sampleRun('isobmffprops.php', ['-f', "$dataDir/items.heic", '-i', '2', '-t']);
+check('select property 2', [0, "ispe  index:2\n", []], [$code, $out, $errors]);
+
+// Independent wire layout: index (4 bytes), offset (8 bytes), length (4 bytes).
+foreach ([1, 2] as $version) {
+    $ids = $version == 1 ? pack('nn', 1, 7) : pack('NN', 1, 7);
+    $wire = fullbox('iloc', $version, 0, "\x84\x04".$ids.pack('nnnNNNN', 0, 0, 1, 5, 0, 1234, 8));
+    $parsed = parseISOBMFF($wire);
+    $e = firstBox($parsed, 'iloc')['itemArray'][0]['extentArray'][0];
+    check("iloc v$version wire order", [5, 1234, 8], [$e['extentIndex'], $e['extentOffset'], $e['extentLength']]);
+    check("iloc v$version rebuild order", $wire, $parsed->build());
+}
+$gridData = file_get_contents("$dataDir/idat_grid.heic");
+$moved = moveMdatAndBuild($gridData);
+check('relocation preserves extent index', 1, firstBox(parseISOBMFF($moved), 'iloc')['itemArray'][1]['extentArray'][0]['extentIndex']);
+$items = file_get_contents("$dataDir/items.heic");
+$bmff = parseISOBMFF($items);
+$bmff->getItemBoxesByItemID(2);
+$bmff->getPropBoxesByPropIndex();
+$bmff->analyze();
+$bmff->removeItemByID([2]);
+check('invalidate item cache', null, $bmff->getItemBoxesByItemID(2));
+check('invalidate analyzed trees', [null, null], [$bmff->propTree, $bmff->itemTree]);
+$bmff->getPropBoxesByPropIndex();
+$bmff->removeBoxByType(['irot', 'clap']);
+check('invalidate removed properties', 7, count($bmff->getPropBoxesByPropIndex()));
+$bmff->appendICCProfile(file_get_contents("$dataDir/tiny.icc"));
+check('invalidate appended properties', 'prof', $bmff->getPropBoxesByPropIndex(7)[0]['subtype']);
+$bmff->parse($gridData);
+check('invalidate on parse', 'auxC', $bmff->getPropBoxesByPropIndex(4)[0]['type']);
+$ipco = box('ipco', str_repeat(fullbox('ispe', 0, 0, pack('NN', 1, 1)), 127));
+$ipma = fullbox('ipma', 0, 0, pack('NnCC', 1, 1, 1, 0xff));
+$bmff = parseISOBMFF(box('iprp', $ipco.$ipma));
+$bmff->appendICCProfile(file_get_contents("$dataDir/tiny.icc"));
+$ipma = firstBox(parseISOBMFF($bmff->build()), 'ipma');
+check('property 128 uses 15 bits', [1, [1 => [[1, 127], [1, 128]]]], [$ipma['flags'], ipmaEntries($ipma)]);
+$ipma = fullbox('ipma', 0, 0, pack('NnC', 1, 1, 255).str_repeat("\x81", 255));
+$full = box('iprp', $ipco.$ipma);
+$bmff = parseISOBMFF($full);
+check('reject 256 associations', 'Exception: appendICCProfile: association count exceeds 255',
+      exceptionOf(function() use ($bmff) { $bmff->appendICCProfile('extra'); }));
+check('failed append leaves original intact', $full, $bmff->build());
+
+// The grid starts after a prefix and spans two separate ranges.
+$infe = fullbox('infe', 2, 0, pack('nn', 1, 0)."grid\0");
+$grid = fullbox('meta', 0, 0, ilocBox(1, 4, 4, 0, [[1, 0, [[3, 4], [9, 4]], 1]]).
+                fullbox('iinf', 0, 0, pack('n', 1).$infe).
+                box('idat', "abc\0\0\1\1xx".pack('nn', 55, 44)));
+list($out, $errors) = outputOf(function() use ($grid) { parseISOBMFF($grid)->tree(); });
+check('split grid with nonzero offset', [[], true], [$errors, strpos($out, 'width:55 height:44') !== false]);
+
+$bmff = parseISOBMFF(box('free', 'source bytes'));
+$bmff->boxTree[] = ['type' => 'abcd', 'data' => 'new'];
+check('append opaque box', box('free', 'source bytes').box('abcd', 'new'), $bmff->build());
+$bmff->boxTree[] = ['type' => 'xxxx'];
+check('missing bytes do not copy unrelated data', 'Exception: build: missing source or data for box xxxx',
+      exceptionOf(function() use ($bmff) { $bmff->build(); }));
+list($code, $out, $err) = runPHP(['-r', 'require "IO/ISOBMFF.php"; $m = new IO_ISOBMFF();
+    $m->parse(stream_get_contents(STDIN)); echo $m->build();'], box('mdat', 'av'));
+check('standalone mdat is not an error', [0, box('mdat', 'av'), ''], [$code, $out, $err]);
+
 echo "passed: $passed, failed: $failed".PHP_EOL;
 exit($failed ? 1 : 0);

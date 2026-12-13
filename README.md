@@ -155,14 +155,13 @@ file_put_contents('output.avif', $isobmff->build());
 
 - `removeBoxByType()` が直すのは ipma の property の番号だけ。例えば infe を消しても iloc や iref の item はそのまま残る (item ごと消すには `removeItemByID()` を使う)。ipco そのものを消しても ipma は残る。
 - `removeItemByID()` は item のデータ (mdat, idat の中身) を残すので、ファイルは小さくならない。扱うのは最上位の meta だけで、grpl があるときや、解釈しない種類の iref の参照があるときは例外になる。
-- `appendICCProfile()` は、すでに colr (prof) がある item にも、もう 1 つ足す。ipma の flags の bit 0 が 0 だと property 番号は 7 ビットで書かれるので、128 番目以降の property を指せない。
-- `getItemBoxesByItemID()`, `getPropBoxesByItemID()`, `getPropBoxesByPropIndex()` の表と、`propTree` / `itemTree` は最初に作ったまま。`removeBoxByType()`, `removeItemByID()`, `appendICCProfile()` のあとは古い内容を返すので、書き出したものを parse し直して使う。
+- `appendICCProfile()` は既存の colr (prof) を残し、128 番目から ipma の property 番号を 15 ビットに広げます。32767 番を超える場合や、1 item の関連付けが 255 件を超える場合は例外になります。
+- `boxTree` を直接編集したら `invalidateBoxCaches()` を呼びます。parse と編集メソッドは自動でキャッシュを破棄します。公開の `propTree` と `itemTree` は `analyze()` または `tree()` で再生成します。
 - ipco と ipma がそれぞれ 1 つでないと、`getPropBoxesByItemID()` などは例外になる。
 - hdlr の名前が NUL で終わっていないファイルは、`restrict` に関係なく読めない。
-- build で作り直さない box (mvhd, tkhd, auxC, 知らない box) は、値を書き換えても反映されない。`_offset` の無いこの種類の box を足すと、元のデータの一部が中身として書かれてしまう。
+- build で中身を組み立てない box (mvhd, tkhd, auxC, 未知の box など) は、個別のフィールドを変えても反映されません。`data` にヘッダを除くバイト列を指定できます。元の位置・長さも `data` もない場合は例外になります。
 - a1op, a1lx, clli, mdcv などの property や、minf より下の box は解釈しない (build では元のバイト列を写す)。
-- `tree()` は av1C の中身を出さない。grid の item は idat の先頭から読む (grid が idat の最初の item のときだけ正しい)。
-- `isobmffprops.php -i <番号>` は何も表示しない。`isobmffitems.php -t` は version 0, 1 の infe で警告が出る。
+- `tree()` は av1C の中身を出しません。
 - `getTypeDescription()` などをグローバル関数として定義しているので、同じ名前の関数を定義する他のライブラリと一緒には読めない。
 
 # Test

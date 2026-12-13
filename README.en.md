@@ -153,14 +153,13 @@ file_put_contents('output.avif', $isobmff->build());
 
 - `removeBoxByType()` fixes only the ipma property indices. For example, removing an infe leaves the item in iloc and iref (use `removeItemByID()` to remove a whole item). Removing ipco itself leaves ipma.
 - `removeItemByID()` keeps the item data (in mdat or idat), so the file does not get smaller. It handles only the top-level meta, and throws when there is a grpl or an iref reference of a type that is not parsed.
-- `appendICCProfile()` adds another colr (prof) even to items that already have one. When bit 0 of the ipma flags is 0, property indices are written in 7 bits, so the 128th and later properties cannot be referenced.
-- The tables of `getItemBoxesByItemID()`, `getPropBoxesByItemID()`, `getPropBoxesByPropIndex()` and `propTree` / `itemTree` are kept as first built. After `removeBoxByType()`, `removeItemByID()` or `appendICCProfile()` they return stale contents, so parse the written output again.
+- `appendICCProfile()` keeps existing colr (prof) entries and widens ipma indices to 15 bits from property 128. An index above 32767 or more than 255 associations per item raises an exception.
+- Call `invalidateBoxCaches()` after editing `boxTree` directly. Parsing and edit methods clear the caches automatically. Call `analyze()` or `tree()` to repopulate `propTree` and `itemTree`.
 - Unless there is exactly one ipco and one ipma, `getPropBoxesByItemID()` and the like throw an exception.
 - Files whose hdlr name is not NUL-terminated cannot be read, with or without `restrict`.
-- Changed values of boxes that build does not rebuild (mvhd, tkhd, auxC, unknown boxes) are not written. Adding such a box without `_offset` writes part of the original data as its content.
+- For boxes without a dedicated writer (mvhd, tkhd, auxC and unknown boxes), editing individual fields has no effect. Set `data` to the raw payload without the box header. A missing source range and missing payload raise an exception.
 - Properties such as a1op, a1lx, clli, mdcv and the boxes under minf are not parsed (build copies the original bytes).
-- `tree()` does not print the content of av1C. A grid item is read from the start of idat (correct only when the grid is the first item in idat).
-- `isobmffprops.php -i <index>` prints nothing. `isobmffitems.php -t` warns on infe of version 0 and 1.
+- `tree()` does not display av1C details.
 - `getTypeDescription()` and other helpers are defined as global functions, so this cannot be loaded together with another library that defines functions of the same names.
 
 # Test
