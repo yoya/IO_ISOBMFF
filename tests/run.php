@@ -234,6 +234,12 @@ check('iref v1 itemArray', [['itemID' => 0x10002], ['itemID' => 3]], $dimg['item
 check('iref v1 rebuild', $data, rebuild($data));
 $data = fullbox('iref', 0, 0, box('dimg', pack('nnnn', 1, 2, 2, 3)));
 check('iref v0 rebuild', $data, rebuild($data));
+// the "iloc" reference too
+$data = fullbox('iref', 1, 0, box('iloc', pack('NnNN', 0x10001, 2, 0x10002, 3)));
+$iloc = firstBox(parseISOBMFF($data), 'iloc');
+check('iref v1 iloc itemID', 0x10001, $iloc['itemID']);
+check('iref v1 iloc itemArray', [['itemID' => 0x10002], ['itemID' => 3]], $iloc['itemArray']);
+check('iref v1 iloc rebuild', $data, rebuild($data));
 
 /*
  * iloc version 2: 32-bit item_count and item_ID

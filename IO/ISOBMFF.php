@@ -444,12 +444,14 @@ class IO_ISOBMFF {
            break;
         case "iloc":
             if ($parentType === "iref") {
-                $box["itemID"] = $bit->getUI16BE();
+                // item IDs are 32 bits in iref version 1
+                $itemIDBits = empty($opts["irefVersion"]) ? 16 : 32;
+                $box["itemID"] = $bit->getUIBits($itemIDBits);
                 $box["itemCount"] = $bit->getUI16BE();
                 $itemArray = [];
                 for ($i = 0 ; $i < $box["itemCount"]; $i++) {
                     $item = [];
-                    $item["itemID"] = $bit->getUI16BE();
+                    $item["itemID"] = $bit->getUIBits($itemIDBits);
                     $itemArray []= $item;
                 }
                 $box["itemArray"] = $itemArray;
@@ -1330,11 +1332,13 @@ class IO_ISOBMFF {
                 break;
             case "iloc":
                 if ($parentType === "iref") {
-                    $bit->putUI16BE($box["itemID"]);
+                    // item IDs are 32 bits in iref version 1
+                    $itemIDBits = empty($opts["irefVersion"]) ? 16 : 32;
+                    $bit->putUIBits($box["itemID"], $itemIDBits);
                     $itemCount = count($box["itemArray"]);
                     $bit->putUI16BE($itemCount);
                     foreach ($box["itemArray"] as $item) {
-                        $bit->putUI16BE($item["itemID"]);
+                        $bit->putUIBits($item["itemID"], $itemIDBits);
                     }
                 } else {
                     $bit->putUI8($box["version"]);
